@@ -1,164 +1,82 @@
-# Frontend Audit
+# Frontend Internal Review
 
-Audit date: 2026-12-05
+Review date: 2026-12-05
 
-## Remediation status
+This is an internal repository review, not an independent security audit or assurance report.
 
-The following items were addressed during the production-readiness pass:
+## Scope and purpose
 
-- Replaced the bespoke wallet window API with `@stellar/freighter-api`.
-- Removed fake transaction success alerts and added explicit integration notices.
-- Added API abort/error handling and input validation.
-- Replaced hard-coded position presentation with unavailable/live-status states.
-- Added 34 passing tests and 86.29% statement coverage.
-- Added lint/typecheck scripts, CI, lockfile tracking, documentation, license, and templates.
+This review covers the files in the Blocksmith-forge Frontend repository: its Next.js 15 App Router UI, Freighter adapter, pool API client, tests, configuration, CI, and documentation. No Soroban contract or backend source exists in this checkout, so no claim is made about on-chain correctness, access control, upgradeability, or backend security.
 
-AMM transaction execution, live wallet balances, runtime API response schemas, deployed addresses, and a major Next.js dependency upgrade remain manual follow-up items.
-
-## Scope
-
-This audit covers the complete Next.js frontend currently present in this repository:
-
-- `src/app/page.tsx`
-- `src/app/layout.tsx`
-- `src/app/globals.css`
-- `src/lib/api.ts`
-- `src/lib/freighter.ts`
-- project configuration and package scripts
-
-No smart contracts are present in this repository. This document therefore assesses the frontend integration surface and not on-chain code.
-
-## Project Summary
-
-Blocksmith-forge Frontend is a Next.js 15 App Router application for a Stellar-based decentralized exchange interface. It provides a swap/liquidity UI, a custom Freighter wallet adapter, and API functions for pool statistics and pool data.
-
-The current implementation is a prototype: several balances and positions are hard-coded, pool actions display alerts instead of constructing or submitting transactions, and backend API calls are limited to read endpoints plus a few unused mutation helpers.
+The application is a wallet-aware Stellar DEX interface prototype. It displays pool statistics from a configured REST API and provides swap/liquidity form surfaces. It does not currently build, sign, or submit AMM transactions.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  U[Browser user] --> UI[Next.js App Router UI]
-  UI --> FW[Freighter wallet adapter]
-  FW --> W[Freighter browser extension]
-  UI --> API[Backend REST API]
-  API --> AMM[Blocksmith-forge AMM / Stellar network]
+  Browser --> Next[Next.js App Router]
+  Next --> Wallet[Freighter SDK]
+  Wallet --> Extension[Freighter extension]
+  Next --> API[Pool REST API]
+  API -. deployed system not included .-> AMM[Stellar AMM]
 ```
 
-- `src/app/page.tsx` owns UI state and fetches dashboard metrics.
-- `src/lib/freighter.ts` wraps browser wallet access.
-- `src/lib/api.ts` wraps REST API requests.
-- `src/app/layout.tsx` supplies metadata and the root document.
-- Tailwind CSS supplies styling.
+- `src/app/page.tsx`: interface state, wallet display, pool metrics, and form validation.
+- `src/lib/freighter.ts`: Freighter permission, key lookup, signing, network settings, and local UI state.
+- `src/lib/api.ts`: pool and volume REST requests with typed interfaces and HTTP/JSON error handling.
+- `src/lib/validation.ts`: positive amount, distinct-token, and public-key display helpers.
+- `src/app/layout.tsx`: root layout and metadata.
 
-## Findings
-
-### Critical
-
-1. **Transaction actions are non-functional**
-   - Location: `src/app/page.tsx`
-   - Swap, add-liquidity, and remove-liquidity handlers only display alerts.
-   - They do not construct transactions, validate balances/slippage, invoke the wallet, or submit signed transactions.
-   - User-facing calls therefore misleadingly imply that an action succeeded.
+## Findings, ranked by severity
 
 ### High
 
-2. **Hard-coded financial values can cause incorrect decisions**
-   - Token balances, LP position, pool statistics fallbacks, and derived output values are static or manually entered.
-   - A user may act on inaccurate balances or positions.
+1. **AMM actions are not transaction flows**
+   - Swap/add/remove currently validate form state and report that transaction execution is unavailable.
+   - This is safer than simulating success, but means the application must not be presented as a production DEX until the transaction flow is implemented and reviewed.
 
-3. **API base URL is unsafe for local/prototype fallback**
-   - Location: `src/lib/api.ts`
-   - `NEXT_PUBLIC_API_URL` defaults to `http://localhost:3000`, while Next.js also commonly serves on port 3000.
-   - Relative API assumptions are not validated and mixed HTTP/HTTPS deployment can fail.
-
-4. **No automated tests**
-   - There are no unit, integration, or browser tests.
-   - Wallet, API, validation, and user-flow behavior are unverified.
-
-5. **Wallet integration is bespoke and may not match installed SDK**
-   - `@stellar/freighter-api` is a dependency, but the application declares its own window API and does not use the SDK.
-   - There is no shared network selection, permission lifecycle, or disconnect behavior.
+2. **Known dependency advisories**
+   - `npm audit` reports a high PostCSS advisory through Next.js 15's pinned nested PostCSS version. The direct PostCSS dependency has been updated, but this does not patch Next's nested copy.
+   - The complete development dependency tree also reports advisories. CI exposes the production audit output and fails on critical-level production findings; it does not claim a clean full dependency audit.
+   - Upgrading Next.js to a patched major version is deferred pending compatibility review.
 
 ### Medium
 
-6. **Lint command is broken**
-   - `npm run lint` invokes deprecated `next lint`, which exits to an interactive configuration prompt and is unsuitable for CI.
+3. **No runtime API schema validation**
+   - JSON is parsed into TypeScript interfaces, which do not validate API data at runtime.
+   - Invalid field types can still reach calculations and render paths.
 
-7. **Missing API response validation**
-   - API helpers trust `response.json()` without runtime validation or typed error details.
-   - Malformed or unexpected backend responses can produce undefined UI behavior.
+4. **No live balances or personal liquidity positions**
+   - Token choices are demonstration values; balance text is labeled `Demo`.
+   - Personal LP position is reported unavailable rather than shown as fabricated data.
 
-8. **No request cancellation or loading/error state**
-   - Pool metrics have no loading/error UI and no protection against stale or abandoned requests.
-   - UI fetch failures are only logged to the console.
+5. **No end-to-end browser or real-extension tests**
+   - Unit/component tests cover core helper and representative UI behavior.
+   - Real Freighter browser behavior, production network selection, mobile layouts, and a complete on-chain transaction lifecycle are not verified.
 
-9. **No input constraints**
-   - Numeric inputs allow negative values and scientific notation; no same-token, balance, precision, or slippage validation exists.
-
-10. **Accessibility gaps**
-    - Interactive controls lack complete labels and accessible status/error announcements.
-    - Footer links use placeholder `href="#"`.
-    - Native notifications use blocking `alert()`.
-
-11. **Responsive/visual behavior is not covered**
-    - No component tests or browser screenshots are present.
-
-12. **Production metadata and security headers are incomplete**
-    - No explicit robots/Open Graph metadata, CSP, security headers, or deployment hardening is configured.
-    - `next.config.js` contains an unrecognized `swcMinify` option.
-
-13. **Dependency lockfile is not tracked**
-    - `package-lock.json` is ignored and not in git history.
-    - Reproducible installs and dependency review are weakened.
-
-14. **Version documentation is inconsistent**
-    - README says Next.js 14, package.json and the lock-based install use Next.js 15.
+6. **Security reporting contact is unconfirmed**
+   - `SECURITY.md` correctly marks the monitored disclosure address as TODO pending maintainer confirmation.
 
 ### Low
 
-15. **Documentation gaps**
-    - No architecture, security, contributing, API reference, changelog, code of conduct, or issue/PR templates.
-    - Deployed addresses and team/demo details are unknown.
+7. **Operational deployment values remain unknown**
+   - API URL, contract IDs, transaction hashes, production/demo URL, and maintainer contacts require owner input.
 
-16. **Repository hygiene gaps**
-    - No LICENSE despite package and README declaring MIT.
-    - No CI workflow.
-    - No Makefile or `.nvmrc`.
-    - Generated `next-env.d.ts` is untracked; build state and coverage directories are ignored but package-lock ignore is too broad.
+## Existing tests
 
-17. **Minor code quality issues**
-    - Several unused imports/APIs.
-    - No centralized UI error mechanism.
-    - Footer year is hard-coded.
-    - API and wallet modules lack consistent runtime configuration and errors.
+The current test suite contains 34 tests across:
 
-## Missing Tests
+- `src/lib/validation.test.ts`: positive finite amounts, distinct token pairs, and public-key display.
+- `src/lib/api.test.ts`: URL handling, successful requests, HTTP failures, and mutation input validation.
+- `src/lib/freighter.test.ts`: connection permission, key handling, signing network, and local UI state.
+- `src/app/page.test.tsx`: rendered pool data and representative swap/liquidity input paths.
 
-- Wallet detection, permission, connection, and signing tests.
-- API URL construction and HTTP success/failure tests.
-- Malformed response tests.
-- Swap/liquidity input validation tests.
-- Same-token selection tests.
-- Loading, stale-response, and fetch-failure tests.
-- Full wallet → quote → confirmation → submission user flow.
-- Responsive browser tests.
+These are frontend tests; they are not contract invariant, fuzz, ledger, or integration tests.
 
-## Documentation Gaps
+## Follow-up before production
 
-- Correct stack and compatibility matrix.
-- Backend/API contract and environment setup.
-- Transaction lifecycle and on-chain integration status.
-- Threat model and responsible disclosure.
-- Deployment instructions with required domains and secrets.
-- Test coverage and CI badge/status.
-- Known limitations, roadmap, and team information.
-
-## Severity Summary
-
-| Severity | Count |
-| --- | ---: |
-| Critical | 1 |
-| High | 4 |
-| Medium | 8 |
-| Low | 4 |
+1. Obtain the backend response schema and add runtime validation.
+2. Implement the contract-compatible quote, deadline/slippage, signing, and submission flow.
+3. Upgrade the framework to a patched compatible release and re-run the full checks.
+4. Add browser tests with Freighter test doubles and a testnet end-to-end environment.
+5. Confirm deployment endpoints, contract IDs, transaction hashes, disclosure contacts, and demo URL.

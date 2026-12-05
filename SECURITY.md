@@ -6,20 +6,30 @@ This repository covers the Next.js frontend and its Freighter/API integration. S
 
 ## Threat model
 
-Relevant risks include malicious API responses, unvalidated transaction amounts, phishing UI, supply-chain dependencies, XSS, unsafe environment configuration, and misleading financial values. The frontend must use HTTPS, pin dependencies, verify API origins, and never request or persist secret keys.
+| Asset | Threat | Mitigation | Test coverage |
+| --- | --- | --- | --- |
+| Wallet signing authority | Unexpected transaction signing or wrong network | Signing is explicitly delegated to Freighter; network passphrase selected by `StellarNetwork` | `src/lib/freighter.test.ts` validates network selection and signing |
+| User-entered amounts | Zero, negative, non-finite, or same-token swap inputs | Positive finite amount and distinct-token validation before action | `src/lib/validation.test.ts`; `src/app/page.test.tsx` |
+| Pool API data | HTTP errors, malformed JSON, untrusted response shape | HTTP status and JSON parsing errors are surfaced; response schema validation remains TODO | `src/lib/api.test.ts` covers HTTP failure and successful response handling |
+| Public user key | Incorrect local connection state | Wallet key queried from Freighter; local storage is presentation state only | `src/lib/freighter.test.ts` covers connect and local state lifecycle |
+| Dependency chain | Vulnerable or compromised packages | Exact dependency pins, lockfile, Dependabot, CI production dependency audit; known Next 15/PostCSS finding remains visible pending framework upgrade | CI runs `npm audit --omit=dev --audit-level=critical`; full audit currently reports additional findings |
+| Deployment configuration | Secret exposure through public environment variables | `.env*` ignored; only public non-secret config uses `NEXT_PUBLIC_*` | Manual review; automated secret scanning is TODO |
+
+The test list describes the specific behavior tested; it does not establish a full security review or audit.
 
 ## Current limitations
 
 - AMM transaction construction and submission are not implemented.
 - Token balances and LP positions are not live.
 - Pool API responses currently have no runtime schema validation.
-- The Next.js dependency audit reports a dependency advisory that requires a major Next.js upgrade to resolve; upgrading is deferred until compatibility is verified.
+- The full dependency tree currently reports advisories in development tools. CI's production audit uses a critical-only failure threshold because Next.js 15 pins a vulnerable nested PostCSS version and an upgrade to Next.js 16 is a major compatibility change. The audit output remains visible; this is a documented exception, not a clean-audit claim. Revisit before production release.
 - Deployed testnet contract addresses are unknown.
+- Contract upgradeability and administrator control cannot be determined because no contract source is present.
 
 ## Reporting
 
-Do not open a public issue for a suspected security vulnerability. Send a report to `security@blocksmith-forge.com` with affected files, reproduction steps, impact, and suggested remediation.
+Do not open a public issue for a suspected security vulnerability. Private reporting contact: **TODO — maintainer to confirm a monitored security address**. Include affected files, reproduction steps, impact, and suggested remediation.
 
 If that address is unavailable, open a private security report through GitHub Security Advisories for this repository.
 
-We aim to acknowledge reports within five business days and coordinate a fix and disclosure where possible.
+Until a monitored contact is confirmed, use GitHub's private security reporting feature if enabled for this repository. A response-time commitment is TODO.

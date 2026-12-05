@@ -30,3 +30,7 @@ npm run build
 - Do not commit secrets, private keys, local environment files, build output, or coverage artifacts.
 - Document new environment variables and public integration status.
 - Use conventional commit messages.
+
+## Branch protection recommendations
+
+For `main`, require the CI workflow to pass before merging and require at least one approving review. Dismiss stale approvals when new commits are pushed, require branches to be up to date, and restrict force pushes/deletions.

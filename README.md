@@ -1,7 +1,6 @@
 # Blocksmith-forge Frontend
 
 [![CI](https://github.com/blocksmith-forge/blocksmith-forge-Frontend/actions/workflows/ci.yml/badge.svg)](https://github.com/blocksmith-forge/blocksmith-forge-Frontend/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/badge/coverage-86.29%25-brightgreen)](coverage/index.html)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 A responsive Next.js interface for interacting with the Blocksmith-forge Stellar AMM and pool APIs.
@@ -83,7 +82,7 @@ npm run coverage
 npm run build
 ```
 
-Current statement coverage: **86.29%** (measured 2026-12-05). Coverage is not an audit claim.
+Coverage is measured by `npm run coverage`; CI uploads each run's report as a workflow artifact. No fixed coverage percentage is claimed because it can change with each revision.
 
 ## Deployment
 
@@ -104,11 +103,21 @@ Deployed testnet contract addresses: **TODO**. This repository has no verified d
 
 ## Roadmap
 
-- Add the live AMM transaction builder and submission flow
-- Replace demo token balances with wallet trust-line balances
-- Add live personal LP positions
-- Add quote simulation and route display
-- Add Playwright browser tests
+| Milestone | Deliverable | Status |
+| --- | --- | --- |
+| M1: Frontend foundation | CI, typed API client, wallet adapter, validation | Implemented |
+| M2: Live market data | Schema-validated pool API and current balances | TODO |
+| M3: Transaction integration | Reviewed AMM quote/sign/submit lifecycle | TODO |
+| M4: Release readiness | Browser E2E tests, production demo, verified addresses | TODO |
+
+## Known limitations
+
+- This repository contains no Soroban contract or backend source.
+- Swap and liquidity transaction construction/submission are not implemented.
+- Token balances and personal LP positions are not live.
+- API response JSON is not validated against runtime schemas.
+- Deployed contract IDs, transaction hashes, and demo URL are TODO.
+- The production dependency audit and remaining development dependency advisories are reported in [SECURITY.md](SECURITY.md); major framework upgrades require compatibility testing.
 
 ## Documentation
 
@@ -117,7 +126,7 @@ Deployed testnet contract addresses: **TODO**. This repository has no verified d
 - [Contributing](CONTRIBUTING.md)
 - [API reference](docs/API.md)
 - [Changelog](CHANGELOG.md)
-- [Audit](AUDIT.md)
+- [Internal review](AUDIT.md)
 
 ## License
 
