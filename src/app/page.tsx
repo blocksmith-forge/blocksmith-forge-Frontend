@@ -1,15 +1,26 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { connectWallet, getPublicKey, signTransaction } from '../lib/freighter';
-import { getAllPools, getTotalVolume24h, getPoolReserves, recordSwap } from '../lib/api';
-import { ArrowDown, TrendingUp, Droplets } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { connectWallet, getPublicKey } from '../lib/freighter';
+import { getAllPools, getTotalVolume24h } from '../lib/api';
+import {
+  formatPublicKey,
+  validateLiquidity,
+  validateSwap,
+} from '../lib/validation';
 
 interface Token {
   symbol: string;
   name: string;
   balance: string;
 }
+
+const DEMO_TOKENS: Token[] = [
+  { symbol: 'XLM', name: 'Stellar Lumens', balance: 'Demo' },
+  { symbol: 'USDC', name: 'USD Coin', balance: 'Demo' },
+  { symbol: 'ETH', name: 'Ethereum', balance: 'Demo' },
+  { symbol: 'BTC', name: 'Bitcoin', balance: 'Demo' },
+];
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<'swap' | 'liquidity'>('swap');
@@ -28,47 +39,55 @@ export default function Home() {
   const [totalVolume24h, setTotalVolume24h] = useState<number>(0);
   const [totalLiquidity, setTotalLiquidity] = useState<number>(0);
   const [lpTokenSupply, setLpTokenSupply] = useState<number>(0);
-
-  const tokens: Token[] = [
-    { symbol: 'XLM', name: 'Stellar Lumens', balance: '1000.00' },
-    { symbol: 'USDC', name: 'USD Coin', balance: '500.00' },
-    { symbol: 'ETH', name: 'Ethereum', balance: '2.50' },
-    { symbol: 'BTC', name: 'Bitcoin', balance: '0.05' },
-  ];
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState('');
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    checkWalletConnection();
-    fetchPoolStats();
+    const controller = new AbortController();
+
+    const checkWalletConnection = async () => {
+      try {
+        const key = await getPublicKey();
+        if (key) {
+          setPublicKey(key);
+          setWalletConnected(true);
+        }
+      } catch {
+        setWalletConnected(false);
+      }
+    };
+
+    const fetchPoolStats = async () => {
+      setStatsLoading(true);
+      setStatsError('');
+      try {
+        const [volumeData, poolsData] = await Promise.all([
+          getTotalVolume24h(controller.signal),
+          getAllPools(controller.signal),
+        ]);
+
+        setTotalVolume24h(volumeData.totalVolume24h);
+        if (poolsData.pools.length > 0) {
+          setTotalLiquidity(
+            poolsData.pools.reduce((sum, pool) => sum + pool.total_liquidity, 0),
+          );
+          setLpTokenSupply(
+            poolsData.pools.reduce((sum, pool) => sum + pool.lp_token_supply, 0),
+          );
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setStatsError('Pool statistics are temporarily unavailable');
+      } finally {
+        if (!controller.signal.aborted) setStatsLoading(false);
+      }
+    };
+
+    void checkWalletConnection();
+    void fetchPoolStats();
+    return () => controller.abort();
   }, []);
-
-  const fetchPoolStats = async () => {
-    try {
-      const volumeData = await getTotalVolume24h();
-      setTotalVolume24h(volumeData.totalVolume24h);
-
-      const poolsData = await getAllPools();
-      if (poolsData.pools.length > 0) {
-        const totalLiq = poolsData.pools.reduce((sum, pool) => sum + pool.total_liquidity, 0);
-        const totalLP = poolsData.pools.reduce((sum, pool) => sum + pool.lp_token_supply, 0);
-        setTotalLiquidity(totalLiq);
-        setLpTokenSupply(totalLP);
-      }
-    } catch (error) {
-      console.error('Error fetching pool stats:', error);
-    }
-  };
-
-  const checkWalletConnection = async () => {
-    try {
-      const key = await getPublicKey();
-      if (key) {
-        setPublicKey(key);
-        setWalletConnected(true);
-      }
-    } catch (error) {
-      console.log('Wallet not connected');
-    }
-  };
 
   const handleConnectWallet = async () => {
     try {
@@ -77,68 +96,67 @@ export default function Home() {
       setWalletConnected(true);
     } catch (error) {
       console.error('Failed to connect wallet:', error);
-      alert('Failed to connect wallet. Please ensure Freighter is installed.');
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : 'Failed to connect wallet. Please ensure Freighter is installed.',
+      );
     }
   };
 
   const handleSwap = async () => {
     if (!walletConnected) {
-      alert('Please connect your wallet first');
+      setNotice('Please connect your wallet first');
       return;
     }
 
-    if (!fromAmount || !toAmount) {
-      alert('Please enter amounts for both tokens');
+    const validationError = validateSwap(fromToken, toToken, fromAmount, toAmount);
+    if (validationError) {
+      setNotice(validationError);
       return;
     }
 
-    try {
-      // In production, this would call the smart contract
-      alert(`Swapping ${fromAmount} ${fromToken} for ${toAmount} ${toToken}`);
-    } catch (error) {
-      console.error('Swap failed:', error);
-      alert('Swap failed. Please try again.');
-    }
+    setNotice(
+      'AMM transaction execution is not configured. No transaction was submitted.',
+    );
   };
 
   const handleAddLiquidity = async () => {
     if (!walletConnected) {
-      alert('Please connect your wallet first');
+      setNotice('Please connect your wallet first');
       return;
     }
 
-    if (!tokenAAmount || !tokenBAmount) {
-      alert('Please enter amounts for both tokens');
+    const validationError = validateLiquidity(
+      tokenA,
+      tokenB,
+      tokenAAmount,
+      tokenBAmount,
+    );
+    if (validationError) {
+      setNotice(validationError);
       return;
     }
 
-    try {
-      // In production, this would call the smart contract
-      alert(`Adding liquidity: ${tokenAAmount} ${tokenA} + ${tokenBAmount} ${tokenB}`);
-    } catch (error) {
-      console.error('Add liquidity failed:', error);
-      alert('Failed to add liquidity. Please try again.');
-    }
+    setNotice(
+      'AMM transaction execution is not configured. No transaction was submitted.',
+    );
   };
 
   const handleRemoveLiquidity = async () => {
     if (!walletConnected) {
-      alert('Please connect your wallet first');
+      setNotice('Please connect your wallet first');
       return;
     }
 
-    if (!lpTokenAmount) {
-      alert('Please enter LP token amount');
+    if (!Number.isFinite(Number(lpTokenAmount)) || Number(lpTokenAmount) <= 0) {
+      setNotice('Enter a positive LP token amount');
       return;
     }
 
-    try {
-      // In production, this would call the smart contract
-      alert(`Removing ${lpTokenAmount} LP tokens`);
-    } catch (error) {
-      console.error('Remove liquidity failed:', error);
-      alert('Failed to remove liquidity. Please try again.');
-    }
+    setNotice(
+      'AMM transaction execution is not configured. No transaction was submitted.',
+    );
   };
 
   return (
@@ -161,7 +179,7 @@ export default function Home() {
                   : 'bg-purple-600 hover:bg-purple-700 text-white'
               }`}
             >
-              {walletConnected ? `${publicKey.slice(0, 6)}...${publicKey.slice(-4)}` : 'Connect Wallet'}
+              {walletConnected ? formatPublicKey(publicKey) : 'Connect Wallet'}
             </button>
           </div>
         </div>
@@ -197,6 +215,16 @@ export default function Home() {
             </div>
 
             {/* Swap Panel */}
+            {notice && (
+              <div
+                className="mb-4 rounded-lg border border-purple-400/30 bg-purple-500/10 px-4 py-3 text-sm text-purple-100"
+                role="status"
+                aria-live="polite"
+              >
+                {notice}
+              </div>
+            )}
+
             {activeTab === 'swap' && (
               <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20">
                 <h2 className="text-xl font-semibold text-white mb-6">Swap Tokens</h2>
@@ -210,7 +238,7 @@ export default function Home() {
                       onChange={(e) => setFromToken(e.target.value)}
                       className="bg-transparent text-white font-medium focus:outline-none"
                     >
-                      {tokens.map((token) => (
+                      {DEMO_TOKENS.map((token) => (
                         <option key={token.symbol} value={token.symbol} className="bg-slate-800">
                           {token.symbol}
                         </option>
@@ -222,9 +250,14 @@ export default function Home() {
                     value={fromAmount}
                     onChange={(e) => setFromAmount(e.target.value)}
                     placeholder="0.00"
+                    min="0"
+                    step="any"
+                    inputMode="decimal"
                     className="w-full bg-transparent text-3xl font-bold text-white focus:outline-none placeholder-gray-500"
                   />
-                  <p className="text-gray-400 text-sm mt-2">Balance: {tokens.find(t => t.symbol === fromToken)?.balance}</p>
+                  <p className="text-gray-400 text-sm mt-2">
+                    Balance: {DEMO_TOKENS.find((token) => token.symbol === fromToken)?.balance}
+                  </p>
                 </div>
 
                 {/* Swap Icon */}
@@ -245,7 +278,7 @@ export default function Home() {
                       onChange={(e) => setToToken(e.target.value)}
                       className="bg-transparent text-white font-medium focus:outline-none"
                     >
-                      {tokens.map((token) => (
+                      {DEMO_TOKENS.map((token) => (
                         <option key={token.symbol} value={token.symbol} className="bg-slate-800">
                           {token.symbol}
                         </option>
@@ -257,9 +290,14 @@ export default function Home() {
                     value={toAmount}
                     onChange={(e) => setToAmount(e.target.value)}
                     placeholder="0.00"
+                    min="0"
+                    step="any"
+                    inputMode="decimal"
                     className="w-full bg-transparent text-3xl font-bold text-white focus:outline-none placeholder-gray-500"
                   />
-                  <p className="text-gray-400 text-sm mt-2">Balance: {tokens.find(t => t.symbol === toToken)?.balance}</p>
+                  <p className="text-gray-400 text-sm mt-2">
+                    Balance: {DEMO_TOKENS.find((token) => token.symbol === toToken)?.balance}
+                  </p>
                 </div>
 
                 {/* Slippage Settings */}
@@ -320,7 +358,7 @@ export default function Home() {
                         onChange={(e) => setTokenA(e.target.value)}
                         className="bg-transparent text-white font-medium focus:outline-none"
                       >
-                        {tokens.map((token) => (
+                        {DEMO_TOKENS.map((token) => (
                           <option key={token.symbol} value={token.symbol} className="bg-slate-800">
                             {token.symbol}
                           </option>
@@ -344,7 +382,7 @@ export default function Home() {
                         onChange={(e) => setTokenB(e.target.value)}
                         className="bg-transparent text-white font-medium focus:outline-none"
                       >
-                        {tokens.map((token) => (
+                        {DEMO_TOKENS.map((token) => (
                           <option key={token.symbol} value={token.symbol} className="bg-slate-800">
                             {token.symbol}
                           </option>
@@ -398,27 +436,44 @@ export default function Home() {
           <div className="lg:col-span-1">
             <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20">
               <h2 className="text-xl font-semibold text-white mb-6">Pool Statistics</h2>
+
+              {statsLoading && (
+                <p className="mb-4 text-sm text-gray-400" role="status">
+                  Loading pool statistics...
+                </p>
+              )}
+              {statsError && (
+                <p className="mb-4 text-sm text-red-300" role="alert">
+                  {statsError}
+                </p>
+              )}
               
               <div className="space-y-4">
                 <div className="bg-white/5 rounded-xl p-4">
                   <p className="text-gray-400 text-sm">24h Volume</p>
-                  <p className="text-2xl font-bold text-white">${totalVolume24h.toLocaleString()}</p>
+                  <p className="text-2xl font-bold text-white">
+                    {statsLoading ? '—' : `$${totalVolume24h.toLocaleString()}`}
+                  </p>
                 </div>
                 
                 <div className="bg-white/5 rounded-xl p-4">
                   <p className="text-gray-400 text-sm">Total Liquidity</p>
-                  <p className="text-2xl font-bold text-white">${totalLiquidity.toLocaleString()}</p>
+                  <p className="text-2xl font-bold text-white">
+                    {statsLoading ? '—' : `$${totalLiquidity.toLocaleString()}`}
+                  </p>
                 </div>
                 
                 <div className="bg-white/5 rounded-xl p-4">
                   <p className="text-gray-400 text-sm">LP Token Supply</p>
-                  <p className="text-2xl font-bold text-white">{lpTokenSupply.toLocaleString()}</p>
+                  <p className="text-2xl font-bold text-white">
+                    {statsLoading ? '—' : lpTokenSupply.toLocaleString()}
+                  </p>
                 </div>
                 
                 <div className="bg-white/5 rounded-xl p-4">
                   <p className="text-gray-400 text-sm">Your Position</p>
                   <p className="text-2xl font-bold text-white">
-                    {walletConnected ? '1,250 LP' : 'Connect wallet'}
+                    {walletConnected ? 'Unavailable' : 'Connect wallet'}
                   </p>
                 </div>
               </div>
@@ -432,12 +487,11 @@ export default function Home() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex justify-between items-center">
             <p className="text-gray-400 text-sm">
-              © 2024 Blocksmith-forge. Built on Stellar.
+              © {new Date().getFullYear()} Blocksmith-forge. Built on Stellar.
             </p>
             <div className="flex space-x-6">
-              <a href="#" className="text-gray-400 hover:text-white text-sm">Documentation</a>
-              <a href="#" className="text-gray-400 hover:text-white text-sm">GitHub</a>
-              <a href="#" className="text-gray-400 hover:text-white text-sm">Discord</a>
+              <a href="https://github.com/blocksmith-forge/blocksmith-forge-Frontend#readme" className="text-gray-400 hover:text-white text-sm" rel="noreferrer" target="_blank">Documentation</a>
+              <a href="https://github.com/blocksmith-forge" className="text-gray-400 hover:text-white text-sm" rel="noreferrer" target="_blank">GitHub</a>
             </div>
           </div>
         </div>

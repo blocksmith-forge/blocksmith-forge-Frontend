@@ -1,11 +1,3 @@
-/**
- * Blocksmith-forge API Client
- * 
- * This module provides functions for interacting with the backend API
- */
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
-
 export interface Pool {
   id: number;
   pool_id: string;
@@ -33,91 +25,136 @@ export interface PoolStats {
   count: number;
 }
 
-/**
- * Get all pools
- */
-export async function getAllPools(): Promise<PoolStats> {
-  const response = await fetch(`${API_URL}/api/pools`);
-  if (!response.ok) {
-    throw new Error('Failed to fetch pools');
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
   }
-  return response.json();
 }
 
-/**
- * Get specific pool by ID
- */
-export async function getPool(poolId: string): Promise<Pool> {
-  const response = await fetch(`${API_URL}/api/pools/${poolId}`);
-  if (!response.ok) {
-    throw new Error('Failed to fetch pool');
+export function getApiUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (!configured) {
+    throw new ApiError('NEXT_PUBLIC_API_URL is not configured');
   }
-  return response.json();
+
+  try {
+    const url = new URL(configured);
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      throw new Error('Unsupported protocol');
+    }
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    throw new ApiError('NEXT_PUBLIC_API_URL must be a valid HTTP(S) URL');
+  }
 }
 
-/**
- * Get volume metrics for a pool
- */
-export async function getVolumeMetrics(poolId: string): Promise<VolumeMetrics> {
-  const response = await fetch(`${API_URL}/api/pools/${poolId}/volume`);
-  if (!response.ok) {
-    throw new Error('Failed to fetch volume metrics');
+async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  let response: Response;
+
+  try {
+    response = await fetch(`${getApiUrl()}${path}`, {
+      ...init,
+      signal,
+      headers: {
+        Accept: 'application/json',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...init.headers,
+      },
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw new ApiError('Unable to reach the Blocksmith-forge API');
   }
-  return response.json();
+
+  if (!response.ok) {
+    throw new ApiError(`API request failed (${response.status})`, response.status);
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError('API returned invalid JSON');
+  }
 }
 
-/**
- * Get 24h trading volume across all pools
- */
-export async function getTotalVolume24h(): Promise<{ totalVolume24h: number; timestamp: string }> {
-  const response = await fetch(`${API_URL}/api/volume/24h`);
-  if (!response.ok) {
-    throw new Error('Failed to fetch 24h volume');
-  }
-  return response.json();
+export function getAllPools(signal?: AbortSignal): Promise<PoolStats> {
+  return apiRequest<PoolStats>('/api/pools', {}, signal);
 }
 
-/**
- * Get pool reserves
- */
-export async function getPoolReserves(poolId: string): Promise<{
-  reserveA: number;
-  reserveB: number;
-  lastUpdated: string;
-}> {
-  const response = await fetch(`${API_URL}/api/pools/${poolId}/reserves`);
-  if (!response.ok) {
-    throw new Error('Failed to fetch pool reserves');
-  }
-  return response.json();
+export function getPool(poolId: string, signal?: AbortSignal): Promise<Pool> {
+  if (!poolId.trim()) throw new ApiError('Pool ID is required');
+  return apiRequest<Pool>(`/api/pools/${encodeURIComponent(poolId)}`, {}, signal);
 }
 
-/**
- * Record a swap
- */
-export async function recordSwap(poolId: string, amountIn: number, amountOut: number): Promise<{ success: boolean }> {
-  const response = await fetch(`${API_URL}/api/swaps/record`, {
+export function getVolumeMetrics(
+  poolId: string,
+  signal?: AbortSignal,
+): Promise<VolumeMetrics> {
+  if (!poolId.trim()) throw new ApiError('Pool ID is required');
+  return apiRequest<VolumeMetrics>(
+    `/api/pools/${encodeURIComponent(poolId)}/volume`,
+    {},
+    signal,
+  );
+}
+
+export function getTotalVolume24h(
+  signal?: AbortSignal,
+): Promise<{ totalVolume24h: number; timestamp: string }> {
+  return apiRequest<{ totalVolume24h: number; timestamp: string }>(
+    '/api/volume/24h',
+    {},
+    signal,
+  );
+}
+
+export function getPoolReserves(
+  poolId: string,
+  signal?: AbortSignal,
+): Promise<{ reserveA: number; reserveB: number; lastUpdated: string }> {
+  if (!poolId.trim()) throw new ApiError('Pool ID is required');
+  return apiRequest<{ reserveA: number; reserveB: number; lastUpdated: string }>(
+    `/api/pools/${encodeURIComponent(poolId)}/reserves`,
+    {},
+    signal,
+  );
+}
+
+export function recordSwap(
+  poolId: string,
+  amountIn: number,
+  amountOut: number,
+): Promise<{ success: boolean }> {
+  if (!poolId.trim()) throw new ApiError('Pool ID is required');
+  if (!Number.isFinite(amountIn) || amountIn <= 0) {
+    throw new ApiError('Input amount must be a positive number');
+  }
+  if (!Number.isFinite(amountOut) || amountOut <= 0) {
+    throw new ApiError('Output amount must be a positive number');
+  }
+
+  return apiRequest<{ success: boolean }>('/api/swaps/record', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ poolId, amountIn, amountOut }),
   });
-  if (!response.ok) {
-    throw new Error('Failed to record swap');
-  }
-  return response.json();
 }
 
-/**
- * Update pool metrics
- */
-export async function updatePoolMetrics(poolId: string, updates: Partial<Pool>): Promise<Pool> {
-  const response = await fetch(`${API_URL}/api/pools/${poolId}/update`, {
+export function updatePoolMetrics(
+  poolId: string,
+  updates: Partial<Pool>,
+): Promise<Pool> {
+  if (!poolId.trim()) throw new ApiError('Pool ID is required');
+  return apiRequest<Pool>(`/api/pools/${encodeURIComponent(poolId)}/update`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updates),
   });
-  if (!response.ok) {
-    throw new Error('Failed to update pool metrics');
-  }
-  return response.json();
 }
