@@ -1,60 +1,79 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { connectWallet, getPublicKey } from '../lib/freighter';
+import {
+  connectWallet,
+  disconnectWallet,
+  inspectWallet,
+  WalletError,
+  type WalletStatus,
+} from '../lib/freighter';
 import { getAllPools, getTotalVolume24h } from '../lib/api';
 import {
   formatPublicKey,
+  parsePositiveAmount,
   validateLiquidity,
   validateSwap,
 } from '../lib/validation';
+import { loadPublicConfig } from '../lib/config';
 
 interface Token {
   symbol: string;
   name: string;
-  balance: string;
 }
 
 const DEMO_TOKENS: Token[] = [
-  { symbol: 'XLM', name: 'Stellar Lumens', balance: 'Demo' },
-  { symbol: 'USDC', name: 'USD Coin', balance: 'Demo' },
-  { symbol: 'ETH', name: 'Ethereum', balance: 'Demo' },
-  { symbol: 'BTC', name: 'Bitcoin', balance: 'Demo' },
+  { symbol: 'XLM', name: 'Stellar Lumens' },
+  { symbol: 'USDC', name: 'USD Coin' },
+  { symbol: 'ETH', name: 'Ethereum' },
+  { symbol: 'BTC', name: 'Bitcoin' },
 ];
+
+function formatMetric(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(
+    value,
+  );
+}
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<'swap' | 'liquidity'>('swap');
-  const [walletConnected, setWalletConnected] = useState(false);
-  const [publicKey, setPublicKey] = useState<string>('');
+  const [walletStatus, setWalletStatus] = useState<
+    WalletStatus | { status: 'checking' | 'connecting' }
+  >({ status: 'checking' });
   const [fromToken, setFromToken] = useState('XLM');
   const [toToken, setToToken] = useState('USDC');
   const [fromAmount, setFromAmount] = useState('');
-  const [toAmount, setToAmount] = useState('');
-  const [slippage, setSlippage] = useState('0.5');
   const [lpTokenAmount, setLpTokenAmount] = useState('');
   const [tokenA, setTokenA] = useState('XLM');
   const [tokenB, setTokenB] = useState('USDC');
   const [tokenAAmount, setTokenAAmount] = useState('');
   const [tokenBAmount, setTokenBAmount] = useState('');
-  const [totalVolume24h, setTotalVolume24h] = useState<number>(0);
-  const [totalLiquidity, setTotalLiquidity] = useState<number>(0);
-  const [lpTokenSupply, setLpTokenSupply] = useState<number>(0);
+  const [totalVolume24h, setTotalVolume24h] = useState<number | null>(null);
+  const [poolCount, setPoolCount] = useState<number | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState('');
   const [notice, setNotice] = useState('');
+  const walletConnected = walletStatus.status === 'connected';
 
   useEffect(() => {
     const controller = new AbortController();
+    let active = true;
 
     const checkWalletConnection = async () => {
       try {
-        const key = await getPublicKey();
-        if (key) {
-          setPublicKey(key);
-          setWalletConnected(true);
+        const status = await inspectWallet();
+        if (active) setWalletStatus(status);
+      } catch (error) {
+        if (active) {
+          setWalletStatus({
+            status: 'error',
+            message:
+              error instanceof Error
+                ? error.message
+                : 'Wallet status is unavailable',
+          });
         }
-      } catch {
-        setWalletConnected(false);
       }
     };
 
@@ -62,45 +81,81 @@ export default function Home() {
       setStatsLoading(true);
       setStatsError('');
       try {
-        const [volumeData, poolsData] = await Promise.all([
+        loadPublicConfig();
+        const [volumeResult, poolsResult] = await Promise.allSettled([
           getTotalVolume24h(controller.signal),
           getAllPools(controller.signal),
         ]);
+        if (!active || controller.signal.aborted) return;
 
-        setTotalVolume24h(volumeData.totalVolume24h);
-        if (poolsData.pools.length > 0) {
-          setTotalLiquidity(
-            poolsData.pools.reduce((sum, pool) => sum + pool.total_liquidity, 0),
-          );
-          setLpTokenSupply(
-            poolsData.pools.reduce((sum, pool) => sum + pool.lp_token_supply, 0),
+        if (volumeResult.status === 'fulfilled') {
+          setTotalVolume24h(volumeResult.value.totalVolume24h);
+        } else {
+          setStatsError('24-hour volume is temporarily unavailable');
+        }
+
+        if (poolsResult.status === 'fulfilled') {
+          setPoolCount(poolsResult.value.pools.length);
+        } else {
+          setStatsError((current) =>
+            current
+              ? `${current}; pool statistics are temporarily unavailable`
+              : 'Pool statistics are temporarily unavailable',
           );
         }
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
-        setStatsError('Pool statistics are temporarily unavailable');
+        if (
+          !active ||
+          controller.signal.aborted ||
+          (error instanceof DOMException && error.name === 'AbortError')
+        )
+          return;
+        setStatsError(
+          error instanceof Error
+            ? error.message
+            : 'Application configuration is unavailable',
+        );
       } finally {
-        if (!controller.signal.aborted) setStatsLoading(false);
+        if (active && !controller.signal.aborted) setStatsLoading(false);
       }
     };
 
     void checkWalletConnection();
     void fetchPoolStats();
-    return () => controller.abort();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
 
   const handleConnectWallet = async () => {
+    setWalletStatus({ status: 'connecting' });
+    setNotice('');
     try {
       const key = await connectWallet();
-      setPublicKey(key);
-      setWalletConnected(true);
+      setWalletStatus({ status: 'connected', publicKey: key });
     } catch (error) {
-      console.error('Failed to connect wallet:', error);
-      setNotice(
-        error instanceof Error
-          ? error.message
-          : 'Failed to connect wallet. Please ensure Freighter is installed.',
-      );
+      if (error instanceof WalletError && error.code === 'not-installed') {
+        setWalletStatus({ status: 'not-installed' });
+      } else if (error instanceof WalletError && error.code === 'rejected') {
+        setWalletStatus({ status: 'rejected' });
+      } else if (
+        error instanceof WalletError &&
+        error.code === 'wrong-network'
+      ) {
+        setWalletStatus({
+          status: 'wrong-network',
+          network: error.network || 'another network',
+        });
+      } else {
+        setWalletStatus({
+          status: 'error',
+          message:
+            error instanceof Error
+              ? error.message
+              : 'Wallet connection failed. Check Freighter and try again.',
+        });
+      }
     }
   };
 
@@ -110,7 +165,7 @@ export default function Home() {
       return;
     }
 
-    const validationError = validateSwap(fromToken, toToken, fromAmount, toAmount);
+    const validationError = validateSwap(fromToken, toToken, fromAmount);
     if (validationError) {
       setNotice(validationError);
       return;
@@ -149,7 +204,7 @@ export default function Home() {
       return;
     }
 
-    if (!Number.isFinite(Number(lpTokenAmount)) || Number(lpTokenAmount) <= 0) {
+    if (parsePositiveAmount(lpTokenAmount) === null) {
       setNotice('Enter a positive LP token amount');
       return;
     }
@@ -159,56 +214,116 @@ export default function Home() {
     );
   };
 
+  const walletMessage = (() => {
+    switch (walletStatus.status) {
+      case 'checking':
+        return 'Checking wallet…';
+      case 'connecting':
+        return 'Waiting for Freighter…';
+      case 'not-installed':
+        return 'Freighter was not detected. Install or enable the extension.';
+      case 'disconnected':
+        return 'Wallet not connected.';
+      case 'wrong-network':
+        return `Freighter is on ${walletStatus.network}; change it to the configured network.`;
+      case 'rejected':
+        return 'Connection was not approved in Freighter.';
+      case 'error':
+        return walletStatus.message;
+      case 'connected':
+        return `Connected: ${formatPublicKey(walletStatus.publicKey)}`;
+    }
+  })();
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900">
       {/* Header */}
       <header className="border-b border-white/10 backdrop-blur-sm bg-white/5">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-          <div className="flex justify-between items-center">
+          <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 bg-gradient-to-r from-purple-500 to-pink-500 rounded-lg flex items-center justify-center">
                 <span className="text-white font-bold text-xl">B</span>
               </div>
-              <h1 className="text-2xl font-bold text-white">Blocksmith-forge</h1>
+              <h1 className="text-2xl font-bold text-white">
+                Blocksmith-forge
+              </h1>
             </div>
-            <button
-              onClick={handleConnectWallet}
-              className={`px-6 py-2 rounded-lg font-medium transition-all ${
-                walletConnected
-                  ? 'bg-green-600 hover:bg-green-700 text-white'
-                  : 'bg-purple-600 hover:bg-purple-700 text-white'
-              }`}
-            >
-              {walletConnected ? formatPublicKey(publicKey) : 'Connect Wallet'}
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={handleConnectWallet}
+                disabled={
+                  walletStatus.status === 'checking' ||
+                  walletStatus.status === 'connecting' ||
+                  walletConnected
+                }
+                className="rounded-lg bg-purple-600 px-6 py-2 font-medium text-white transition-colors hover:bg-purple-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {walletConnected
+                  ? formatPublicKey(walletStatus.publicKey)
+                  : walletStatus.status === 'connecting'
+                    ? 'Connecting...'
+                    : walletStatus.status === 'checking'
+                      ? 'Checking wallet...'
+                      : 'Connect Wallet'}
+              </button>
+              {walletConnected && (
+                <button
+                  onClick={() => {
+                    disconnectWallet();
+                    setWalletStatus({ status: 'disconnected' });
+                  }}
+                  className="rounded-lg bg-white/10 px-4 py-2 text-sm text-white hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                >
+                  Disconnect
+                </button>
+              )}
+              <p
+                className="w-full text-right text-xs text-gray-300 sm:max-w-xs"
+                role="status"
+                aria-live="polite"
+              >
+                {walletMessage}
+              </p>
+            </div>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <p className="mb-6 rounded-lg border border-amber-300/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+          Demo interface only: quotes, balances, slippage protection, and AMM
+          transactions are not connected. No transaction will be submitted.
+        </p>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Left Panel - Swap/Liquidity */}
           <div className="lg:col-span-2">
             {/* Tab Navigation */}
-            <div className="flex space-x-4 mb-6">
+            <div
+              className="mb-6 flex space-x-4"
+              role="group"
+              aria-label="Choose an AMM action"
+            >
               <button
                 onClick={() => setActiveTab('swap')}
+                aria-pressed={activeTab === 'swap'}
                 className={`px-6 py-3 rounded-lg font-medium transition-all ${
                   activeTab === 'swap'
                     ? 'bg-purple-600 text-white'
                     : 'bg-white/10 text-gray-300 hover:bg-white/20'
-                }`}
+                } focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white`}
               >
                 Swap
               </button>
               <button
                 onClick={() => setActiveTab('liquidity')}
+                aria-pressed={activeTab === 'liquidity'}
                 className={`px-6 py-3 rounded-lg font-medium transition-all ${
                   activeTab === 'liquidity'
                     ? 'bg-purple-600 text-white'
                     : 'bg-white/10 text-gray-300 hover:bg-white/20'
-                }`}
+                } focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white`}
               >
                 Liquidity
               </button>
@@ -226,26 +341,49 @@ export default function Home() {
             )}
 
             {activeTab === 'swap' && (
-              <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20">
-                <h2 className="text-xl font-semibold text-white mb-6">Swap Tokens</h2>
-                
+              <div
+                className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20"
+                role="region"
+                aria-labelledby="swap-heading"
+              >
+                <h2
+                  className="text-xl font-semibold text-white mb-6"
+                  id="swap-heading"
+                >
+                  Swap Tokens
+                </h2>
+
                 {/* From Token */}
                 <div className="bg-white/5 rounded-xl p-4 mb-4">
                   <div className="flex justify-between items-center mb-2">
-                    <label className="text-gray-400 text-sm">From</label>
+                    <label
+                      htmlFor="from-token"
+                      className="text-gray-300 text-sm"
+                    >
+                      From token
+                    </label>
                     <select
+                      id="from-token"
                       value={fromToken}
                       onChange={(e) => setFromToken(e.target.value)}
-                      className="bg-transparent text-white font-medium focus:outline-none"
+                      className="bg-transparent text-white font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
                     >
                       {DEMO_TOKENS.map((token) => (
-                        <option key={token.symbol} value={token.symbol} className="bg-slate-800">
-                          {token.symbol}
+                        <option
+                          key={token.symbol}
+                          value={token.symbol}
+                          className="bg-slate-800"
+                        >
+                          {token.symbol} - {token.name}
                         </option>
                       ))}
                     </select>
                   </div>
+                  <label htmlFor="from-amount" className="sr-only">
+                    From amount
+                  </label>
                   <input
+                    id="from-amount"
                     type="number"
                     value={fromAmount}
                     onChange={(e) => setFromAmount(e.target.value)}
@@ -253,18 +391,28 @@ export default function Home() {
                     min="0"
                     step="any"
                     inputMode="decimal"
-                    className="w-full bg-transparent text-3xl font-bold text-white focus:outline-none placeholder-gray-500"
+                    className="w-full bg-transparent text-3xl font-bold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white placeholder-gray-500"
                   />
                   <p className="text-gray-400 text-sm mt-2">
-                    Balance: {DEMO_TOKENS.find((token) => token.symbol === fromToken)?.balance}
+                    Wallet balance unavailable; demo token selection only.
                   </p>
                 </div>
 
                 {/* Swap Icon */}
                 <div className="flex justify-center -my-2 relative z-10">
                   <div className="bg-purple-600 rounded-full p-2">
-                    <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+                    <svg
+                      className="w-6 h-6 text-white"
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M19 14l-7 7m0 0l-7-7m7 7V3"
+                      />
                     </svg>
                   </div>
                 </div>
@@ -272,69 +420,46 @@ export default function Home() {
                 {/* To Token */}
                 <div className="bg-white/5 rounded-xl p-4 mt-4">
                   <div className="flex justify-between items-center mb-2">
-                    <label className="text-gray-400 text-sm">To</label>
+                    <label htmlFor="to-token" className="text-gray-300 text-sm">
+                      To token
+                    </label>
                     <select
+                      id="to-token"
                       value={toToken}
                       onChange={(e) => setToToken(e.target.value)}
-                      className="bg-transparent text-white font-medium focus:outline-none"
+                      className="bg-transparent text-white font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
                     >
                       {DEMO_TOKENS.map((token) => (
-                        <option key={token.symbol} value={token.symbol} className="bg-slate-800">
-                          {token.symbol}
+                        <option
+                          key={token.symbol}
+                          value={token.symbol}
+                          className="bg-slate-800"
+                        >
+                          {token.symbol} - {token.name}
                         </option>
                       ))}
                     </select>
                   </div>
+                  <label htmlFor="to-amount" className="sr-only">
+                    Quoted output unavailable
+                  </label>
                   <input
-                    type="number"
-                    value={toAmount}
-                    onChange={(e) => setToAmount(e.target.value)}
-                    placeholder="0.00"
-                    min="0"
-                    step="any"
-                    inputMode="decimal"
-                    className="w-full bg-transparent text-3xl font-bold text-white focus:outline-none placeholder-gray-500"
+                    id="to-amount"
+                    type="text"
+                    value=""
+                    placeholder="Quote unavailable"
+                    disabled
+                    className="w-full cursor-not-allowed bg-transparent text-3xl font-bold text-gray-400 placeholder-gray-500"
                   />
-                  <p className="text-gray-400 text-sm mt-2">
-                    Balance: {DEMO_TOKENS.find((token) => token.symbol === toToken)?.balance}
+                  <p className="mt-2 text-sm text-gray-400">
+                    No quote client is configured; output is not estimated.
                   </p>
-                </div>
-
-                {/* Slippage Settings */}
-                <div className="mt-6">
-                  <label className="text-gray-400 text-sm mb-2 block">Slippage Tolerance</label>
-                  <div className="flex space-x-2">
-                    <button
-                      onClick={() => setSlippage('0.1')}
-                      className={`px-4 py-2 rounded-lg text-sm ${
-                        slippage === '0.1' ? 'bg-purple-600 text-white' : 'bg-white/10 text-gray-300'
-                      }`}
-                    >
-                      0.1%
-                    </button>
-                    <button
-                      onClick={() => setSlippage('0.5')}
-                      className={`px-4 py-2 rounded-lg text-sm ${
-                        slippage === '0.5' ? 'bg-purple-600 text-white' : 'bg-white/10 text-gray-300'
-                      }`}
-                    >
-                      0.5%
-                    </button>
-                    <button
-                      onClick={() => setSlippage('1.0')}
-                      className={`px-4 py-2 rounded-lg text-sm ${
-                        slippage === '1.0' ? 'bg-purple-600 text-white' : 'bg-white/10 text-gray-300'
-                      }`}
-                    >
-                      1.0%
-                    </button>
-                  </div>
                 </div>
 
                 {/* Swap Button */}
                 <button
                   onClick={handleSwap}
-                  className="w-full mt-6 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-semibold py-4 rounded-xl transition-all"
+                  className="w-full mt-6 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-semibold py-4 rounded-xl transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
                   Swap
                 </button>
@@ -343,64 +468,103 @@ export default function Home() {
 
             {/* Liquidity Panel */}
             {activeTab === 'liquidity' && (
-              <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20">
-                <h2 className="text-xl font-semibold text-white mb-6">Liquidity Provision</h2>
-                
+              <div
+                className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20"
+                role="region"
+                aria-labelledby="liquidity-heading"
+              >
+                <h2
+                  className="text-xl font-semibold text-white mb-6"
+                  id="liquidity-heading"
+                >
+                  Liquidity Provision
+                </h2>
+
                 {/* Add Liquidity */}
                 <div className="mb-8">
-                  <h3 className="text-lg font-medium text-white mb-4">Add Liquidity</h3>
-                  
+                  <h3 className="text-lg font-medium text-white mb-4">
+                    Add Liquidity
+                  </h3>
+
                   <div className="bg-white/5 rounded-xl p-4 mb-4">
                     <div className="flex justify-between items-center mb-2">
-                      <label className="text-gray-400 text-sm">Token A</label>
+                      <label
+                        htmlFor="token-a"
+                        className="text-gray-300 text-sm"
+                      >
+                        Token A
+                      </label>
                       <select
+                        id="token-a"
                         value={tokenA}
                         onChange={(e) => setTokenA(e.target.value)}
-                        className="bg-transparent text-white font-medium focus:outline-none"
+                        className="bg-transparent text-white font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
                       >
                         {DEMO_TOKENS.map((token) => (
-                          <option key={token.symbol} value={token.symbol} className="bg-slate-800">
-                            {token.symbol}
+                          <option
+                            key={token.symbol}
+                            value={token.symbol}
+                            className="bg-slate-800"
+                          >
+                            {token.symbol} - {token.name}
                           </option>
                         ))}
                       </select>
                     </div>
+                    <label htmlFor="token-a-amount" className="sr-only">
+                      Token A amount
+                    </label>
                     <input
+                      id="token-a-amount"
                       type="number"
                       value={tokenAAmount}
                       onChange={(e) => setTokenAAmount(e.target.value)}
                       placeholder="0.00"
-                      className="w-full bg-transparent text-2xl font-bold text-white focus:outline-none placeholder-gray-500"
+                      className="w-full bg-transparent text-2xl font-bold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white placeholder-gray-500"
                     />
                   </div>
 
                   <div className="bg-white/5 rounded-xl p-4 mb-4">
                     <div className="flex justify-between items-center mb-2">
-                      <label className="text-gray-400 text-sm">Token B</label>
+                      <label
+                        htmlFor="token-b"
+                        className="text-gray-300 text-sm"
+                      >
+                        Token B
+                      </label>
                       <select
+                        id="token-b"
                         value={tokenB}
                         onChange={(e) => setTokenB(e.target.value)}
-                        className="bg-transparent text-white font-medium focus:outline-none"
+                        className="bg-transparent text-white font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
                       >
                         {DEMO_TOKENS.map((token) => (
-                          <option key={token.symbol} value={token.symbol} className="bg-slate-800">
-                            {token.symbol}
+                          <option
+                            key={token.symbol}
+                            value={token.symbol}
+                            className="bg-slate-800"
+                          >
+                            {token.symbol} - {token.name}
                           </option>
                         ))}
                       </select>
                     </div>
+                    <label htmlFor="token-b-amount" className="sr-only">
+                      Token B amount
+                    </label>
                     <input
+                      id="token-b-amount"
                       type="number"
                       value={tokenBAmount}
                       onChange={(e) => setTokenBAmount(e.target.value)}
                       placeholder="0.00"
-                      className="w-full bg-transparent text-2xl font-bold text-white focus:outline-none placeholder-gray-500"
+                      className="w-full bg-transparent text-2xl font-bold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white placeholder-gray-500"
                     />
                   </div>
 
                   <button
                     onClick={handleAddLiquidity}
-                    className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-semibold py-4 rounded-xl transition-all"
+                    className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-semibold py-4 rounded-xl transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   >
                     Add Liquidity
                   </button>
@@ -408,22 +572,30 @@ export default function Home() {
 
                 {/* Remove Liquidity */}
                 <div>
-                  <h3 className="text-lg font-medium text-white mb-4">Remove Liquidity</h3>
-                  
+                  <h3 className="text-lg font-medium text-white mb-4">
+                    Remove Liquidity
+                  </h3>
+
                   <div className="bg-white/5 rounded-xl p-4 mb-4">
-                    <label className="text-gray-400 text-sm mb-2 block">LP Token Amount</label>
+                    <label
+                      htmlFor="lp-token-amount"
+                      className="text-gray-300 text-sm mb-2 block"
+                    >
+                      LP Token Amount
+                    </label>
                     <input
+                      id="lp-token-amount"
                       type="number"
                       value={lpTokenAmount}
                       onChange={(e) => setLpTokenAmount(e.target.value)}
                       placeholder="0.00"
-                      className="w-full bg-transparent text-2xl font-bold text-white focus:outline-none placeholder-gray-500"
+                      className="w-full bg-transparent text-2xl font-bold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white placeholder-gray-500"
                     />
                   </div>
 
                   <button
                     onClick={handleRemoveLiquidity}
-                    className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-4 rounded-xl transition-all"
+                    className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-4 rounded-xl transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   >
                     Remove Liquidity
                   </button>
@@ -435,7 +607,9 @@ export default function Home() {
           {/* Right Panel - Pool Stats */}
           <div className="lg:col-span-1">
             <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-6 border border-white/20">
-              <h2 className="text-xl font-semibold text-white mb-6">Pool Statistics</h2>
+              <h2 className="text-xl font-semibold text-white mb-6">
+                Pool Statistics
+              </h2>
 
               {statsLoading && (
                 <p className="mb-4 text-sm text-gray-400" role="status">
@@ -447,33 +621,46 @@ export default function Home() {
                   {statsError}
                 </p>
               )}
-              
+              {poolCount === 0 && !statsLoading && (
+                <p className="mb-4 text-sm text-gray-300" role="status">
+                  No pools are currently returned by the pool API.
+                </p>
+              )}
+              {poolCount !== null && poolCount > 0 && (
+                <p className="mb-4 text-xs text-gray-400">
+                  Values are API-reported; units and aggregation rules are
+                  unverified.
+                </p>
+              )}
+
               <div className="space-y-4">
                 <div className="bg-white/5 rounded-xl p-4">
-                  <p className="text-gray-400 text-sm">24h Volume</p>
+                  <p className="text-gray-400 text-sm">
+                    API-reported 24h Volume
+                  </p>
                   <p className="text-2xl font-bold text-white">
-                    {statsLoading ? '—' : `$${totalVolume24h.toLocaleString()}`}
+                    {statsLoading ? '—' : formatMetric(totalVolume24h)}
                   </p>
                 </div>
-                
+
                 <div className="bg-white/5 rounded-xl p-4">
-                  <p className="text-gray-400 text-sm">Total Liquidity</p>
+                  <p className="text-gray-400 text-sm">Pool Liquidity</p>
                   <p className="text-2xl font-bold text-white">
-                    {statsLoading ? '—' : `$${totalLiquidity.toLocaleString()}`}
+                    {statsLoading ? '—' : poolCount ? 'Units unverified' : '—'}
                   </p>
                 </div>
-                
+
                 <div className="bg-white/5 rounded-xl p-4">
                   <p className="text-gray-400 text-sm">LP Token Supply</p>
                   <p className="text-2xl font-bold text-white">
-                    {statsLoading ? '—' : lpTokenSupply.toLocaleString()}
+                    {statsLoading ? '—' : poolCount ? 'Not aggregated' : '—'}
                   </p>
                 </div>
-                
+
                 <div className="bg-white/5 rounded-xl p-4">
                   <p className="text-gray-400 text-sm">Your Position</p>
                   <p className="text-2xl font-bold text-white">
-                    {walletConnected ? 'Unavailable' : 'Connect wallet'}
+                    {walletConnected ? 'Not available' : 'Connect wallet'}
                   </p>
                 </div>
               </div>
@@ -490,8 +677,22 @@ export default function Home() {
               © {new Date().getFullYear()} Blocksmith-forge. Built on Stellar.
             </p>
             <div className="flex space-x-6">
-              <a href="https://github.com/blocksmith-forge/blocksmith-forge-Frontend#readme" className="text-gray-400 hover:text-white text-sm" rel="noreferrer" target="_blank">Documentation</a>
-              <a href="https://github.com/blocksmith-forge" className="text-gray-400 hover:text-white text-sm" rel="noreferrer" target="_blank">GitHub</a>
+              <a
+                href="https://github.com/blocksmith-forge/blocksmith-forge-Frontend#readme"
+                className="text-gray-400 hover:text-white text-sm"
+                rel="noreferrer"
+                target="_blank"
+              >
+                Documentation
+              </a>
+              <a
+                href="https://github.com/blocksmith-forge"
+                className="text-gray-400 hover:text-white text-sm"
+                rel="noreferrer"
+                target="_blank"
+              >
+                GitHub
+              </a>
             </div>
           </div>
         </div>

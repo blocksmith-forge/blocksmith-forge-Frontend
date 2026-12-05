@@ -9,13 +9,13 @@ export function validateSwap(
   fromToken: string,
   toToken: string,
   fromAmount: string,
-  toAmount: string,
+  toAmount?: string,
 ): string | null {
   if (fromToken === toToken) return 'Choose two different tokens';
   if (parsePositiveAmount(fromAmount) === null) {
     return 'Enter a positive amount to swap';
   }
-  if (parsePositiveAmount(toAmount) === null) {
+  if (toAmount !== undefined && parsePositiveAmount(toAmount) === null) {
     return 'Enter a positive estimated amount';
   }
   return null;

@@ -1,12 +1,31 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAllPools } from '../lib/api';
 import Home from './page';
 
+const walletMocks = vi.hoisted(() => {
+  class MockWalletError extends Error {
+    constructor(
+      public readonly code: string,
+      message: string,
+      public readonly network?: string,
+    ) {
+      super(message);
+    }
+  }
+
+  return {
+    WalletError: MockWalletError,
+    connectWallet: vi.fn(),
+    disconnectWallet: vi.fn(),
+    inspectWallet: vi.fn(),
+  };
+});
+
 vi.mock('../lib/freighter', () => ({
-  getPublicKey: vi.fn().mockResolvedValue(''),
-  connectWallet: vi.fn().mockResolvedValue('GABCDEFGHIJKLMNOPQRSTUVWX'),
+  ...walletMocks,
 }));
 
 vi.mock('../lib/api', () => ({
@@ -35,13 +54,17 @@ vi.mock('../lib/api', () => ({
 describe('Home', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    walletMocks.inspectWallet.mockResolvedValue({ status: 'disconnected' });
+    walletMocks.connectWallet.mockResolvedValue('GABCDEFGHIJKLMNOPQRSTUVWX');
   });
 
   it('renders the swap interface and pool data', async () => {
     render(<Home />);
 
-    expect(screen.getByRole('heading', { name: 'Swap Tokens' })).toBeInTheDocument();
-    expect(await screen.findByText('$1,234')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Swap Tokens' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('1,234')).toBeInTheDocument();
   });
 
   it('requires wallet connection before swap', async () => {
@@ -49,29 +72,89 @@ describe('Home', () => {
     render(<Home />);
 
     await user.click(screen.getAllByRole('button', { name: 'Swap' }).at(-1)!);
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Please connect your wallet first',
-    );
+    expect(
+      screen.getByText('Please connect your wallet first'),
+    ).toBeInTheDocument();
   });
 
   it('rejects a swap with identical tokens', async () => {
     const user = userEvent.setup();
     render(<Home />);
 
-    await user.click(screen.getByRole('button', { name: 'Connect Wallet' }));
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect Wallet' }),
+    );
     await screen.findByRole('button', { name: /GABCDE/ });
     await user.selectOptions(
-      screen.getAllByRole('combobox')[0],
+      screen.getByRole('combobox', { name: 'From token' }),
       'USDC',
     );
-    const amountInputs = screen.getAllByRole('spinbutton');
-    await user.type(amountInputs[0], '10');
-    await user.type(amountInputs[1], '10');
+    await user.type(
+      screen.getByRole('spinbutton', { name: 'From amount' }),
+      '10',
+    );
     await user.click(screen.getAllByRole('button', { name: 'Swap' }).at(-1)!);
 
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Choose two different tokens',
+    expect(screen.getByText('Choose two different tokens')).toBeInTheDocument();
+  });
+
+  it('communicates wallet connection errors without pretending to connect', async () => {
+    const user = userEvent.setup();
+    walletMocks.connectWallet.mockRejectedValue(
+      new walletMocks.WalletError(
+        'not-installed',
+        'Freighter was not detected.',
+      ),
     );
+    render(<Home />);
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect Wallet' }),
+    );
+
+    expect(
+      await screen.findByText(/Freighter was not detected/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Connect Wallet' }),
+    ).toBeEnabled();
+  });
+
+  it('makes demo-only quote and wallet data explicit', async () => {
+    render(<Home />);
+
+    expect(await screen.findByText(/Demo interface only/)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Quote unavailable')).toBeDisabled();
+    expect(screen.queryByText(/Balance: Demo/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('From amount')).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole('group', { name: 'Choose an AMM action' }),
+      ).getByRole('button', { name: 'Swap' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('announces when Freighter is on the wrong network', async () => {
+    walletMocks.inspectWallet.mockResolvedValue({
+      status: 'wrong-network',
+      network: 'PUBLIC',
+    });
+    render(<Home />);
+
+    expect(
+      await screen.findByText(/Freighter is on PUBLIC/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows an explicit empty state when no pools are returned', async () => {
+    vi.mocked(getAllPools).mockResolvedValue({ pools: [], count: 0 });
+    render(<Home />);
+
+    expect(
+      await screen.findByText(
+        'No pools are currently returned by the pool API.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('validates liquidity amounts', async () => {
@@ -80,9 +163,9 @@ describe('Home', () => {
 
     await user.click(screen.getByRole('button', { name: 'Liquidity' }));
     await user.click(screen.getByRole('button', { name: 'Add Liquidity' }));
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Please connect your wallet first',
-    );
+    expect(
+      screen.getByText('Please connect your wallet first'),
+    ).toBeInTheDocument();
   });
 
   it('validates LP removal amounts', async () => {
@@ -91,8 +174,8 @@ describe('Home', () => {
 
     await user.click(screen.getByRole('button', { name: 'Liquidity' }));
     await user.click(screen.getByRole('button', { name: 'Remove Liquidity' }));
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Please connect your wallet first',
-    );
+    expect(
+      screen.getByText('Please connect your wallet first'),
+    ).toBeInTheDocument();
   });
 });

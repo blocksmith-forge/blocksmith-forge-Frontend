@@ -28,6 +28,7 @@ describe('validateSwap', () => {
 
   it('validates positive input and estimated output', () => {
     expect(validateSwap('XLM', 'USDC', '10', '12')).toBeNull();
+    expect(validateSwap('XLM', 'USDC', '10')).toBeNull();
     expect(validateSwap('XLM', 'USDC', '0', '12')).toBe(
       'Enter a positive amount to swap',
     );
