@@ -1,3 +1,5 @@
+import { loadPublicConfig } from './config';
+
 export interface Pool {
   id: number;
   pool_id: string;
@@ -36,33 +38,24 @@ export class ApiError extends Error {
 }
 
 export function getApiUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
-  if (!configured) {
-    throw new ApiError('NEXT_PUBLIC_API_URL is not configured');
-  }
-
-  try {
-    const url = new URL(configured);
-    if (!['http:', 'https:'].includes(url.protocol)) {
-      throw new Error('Unsupported protocol');
-    }
-    return url.toString().replace(/\/$/, '');
-  } catch {
-    throw new ApiError('NEXT_PUBLIC_API_URL must be a valid HTTP(S) URL');
-  }
+  return loadPublicConfig().apiUrl;
 }
+
+type Validator<T> = (value: unknown) => value is T;
 
 async function apiRequest<T>(
   path: string,
+  validate: Validator<T>,
   init: RequestInit = {},
   signal?: AbortSignal,
 ): Promise<T> {
+  const url = `${getApiUrl()}${path}`;
   let response: Response;
 
   try {
-    response = await fetch(`${getApiUrl()}${path}`, {
+    response = await fetch(url, {
       ...init,
-      signal,
+      ...(signal ? { signal } : {}),
       headers: {
         Accept: 'application/json',
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -71,28 +64,94 @@ async function apiRequest<T>(
       cache: 'no-store',
     });
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (error instanceof DOMException && error.name === 'AbortError')
+      throw error;
     throw new ApiError('Unable to reach the Blocksmith-forge API');
   }
 
   if (!response.ok) {
-    throw new ApiError(`API request failed (${response.status})`, response.status);
+    throw new ApiError(
+      `API request failed (${response.status})`,
+      response.status,
+    );
   }
 
+  let data: unknown;
   try {
-    return (await response.json()) as T;
+    data = await response.json();
   } catch {
     throw new ApiError('API returned invalid JSON');
   }
+
+  if (!validate(data)) {
+    throw new ApiError('API returned data in an unexpected format');
+  }
+
+  return data;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isPool(value: unknown): value is Pool {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.id) &&
+    isString(value.pool_id) &&
+    isString(value.token_a) &&
+    isString(value.token_b) &&
+    isFiniteNumber(value.reserve_a) &&
+    isFiniteNumber(value.reserve_b) &&
+    isFiniteNumber(value.total_liquidity) &&
+    isFiniteNumber(value.lp_token_supply) &&
+    isString(value.created_at) &&
+    isString(value.updated_at)
+  );
+}
+
+function isPoolStats(value: unknown): value is PoolStats {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.pools) &&
+    value.pools.every(isPool) &&
+    Number.isInteger(value.count) &&
+    isFiniteNumber(value.count)
+  );
+}
+
+function isVolumeMetrics(value: unknown): value is VolumeMetrics {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.id) &&
+    isString(value.pool_id) &&
+    isFiniteNumber(value.volume_24h) &&
+    isFiniteNumber(value.volume_7d) &&
+    isFiniteNumber(value.total_volume) &&
+    isString(value.updated_at)
+  );
 }
 
 export function getAllPools(signal?: AbortSignal): Promise<PoolStats> {
-  return apiRequest<PoolStats>('/api/pools', {}, signal);
+  return apiRequest<PoolStats>('/api/pools', isPoolStats, {}, signal);
 }
 
 export function getPool(poolId: string, signal?: AbortSignal): Promise<Pool> {
   if (!poolId.trim()) throw new ApiError('Pool ID is required');
-  return apiRequest<Pool>(`/api/pools/${encodeURIComponent(poolId)}`, {}, signal);
+  return apiRequest<Pool>(
+    `/api/pools/${encodeURIComponent(poolId)}`,
+    isPool,
+    {},
+    signal,
+  );
 }
 
 export function getVolumeMetrics(
@@ -102,6 +161,7 @@ export function getVolumeMetrics(
   if (!poolId.trim()) throw new ApiError('Pool ID is required');
   return apiRequest<VolumeMetrics>(
     `/api/pools/${encodeURIComponent(poolId)}/volume`,
+    isVolumeMetrics,
     {},
     signal,
   );
@@ -110,8 +170,12 @@ export function getVolumeMetrics(
 export function getTotalVolume24h(
   signal?: AbortSignal,
 ): Promise<{ totalVolume24h: number; timestamp: string }> {
-  return apiRequest<{ totalVolume24h: number; timestamp: string }>(
+  return apiRequest(
     '/api/volume/24h',
+    (value): value is { totalVolume24h: number; timestamp: string } =>
+      isRecord(value) &&
+      isFiniteNumber(value.totalVolume24h) &&
+      isString(value.timestamp),
     {},
     signal,
   );
@@ -122,8 +186,19 @@ export function getPoolReserves(
   signal?: AbortSignal,
 ): Promise<{ reserveA: number; reserveB: number; lastUpdated: string }> {
   if (!poolId.trim()) throw new ApiError('Pool ID is required');
-  return apiRequest<{ reserveA: number; reserveB: number; lastUpdated: string }>(
+  return apiRequest<{
+    reserveA: number;
+    reserveB: number;
+    lastUpdated: string;
+  }>(
     `/api/pools/${encodeURIComponent(poolId)}/reserves`,
+    (
+      value,
+    ): value is { reserveA: number; reserveB: number; lastUpdated: string } =>
+      isRecord(value) &&
+      isFiniteNumber(value.reserveA) &&
+      isFiniteNumber(value.reserveB) &&
+      isString(value.lastUpdated),
     {},
     signal,
   );
@@ -142,10 +217,15 @@ export function recordSwap(
     throw new ApiError('Output amount must be a positive number');
   }
 
-  return apiRequest<{ success: boolean }>('/api/swaps/record', {
-    method: 'POST',
-    body: JSON.stringify({ poolId, amountIn, amountOut }),
-  });
+  return apiRequest(
+    '/api/swaps/record',
+    (value): value is { success: boolean } =>
+      isRecord(value) && typeof value.success === 'boolean',
+    {
+      method: 'POST',
+      body: JSON.stringify({ poolId, amountIn, amountOut }),
+    },
+  );
 }
 
 export function updatePoolMetrics(
@@ -153,7 +233,7 @@ export function updatePoolMetrics(
   updates: Partial<Pool>,
 ): Promise<Pool> {
   if (!poolId.trim()) throw new ApiError('Pool ID is required');
-  return apiRequest<Pool>(`/api/pools/${encodeURIComponent(poolId)}/update`, {
+  return apiRequest(`/api/pools/${encodeURIComponent(poolId)}/update`, isPool, {
     method: 'POST',
     body: JSON.stringify(updates),
   });
