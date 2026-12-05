@@ -2,18 +2,18 @@
 
 ## [0.1.0] - TODO (not released)
 
-Release date and release tag are TODO. Draft entry for the first review-ready frontend release:
+Release date and release tag are TODO. Draft entry; this frontend remains demo-only until its contract transaction integration is implemented and reviewed:
 
 - Added the initial Next.js Stellar DEX interface and Freighter wallet integration.
 - Added pool API helpers, input validation, CI, tests, and contributor/security documentation.
 
 ## Unreleased
 
-- Added a frontend internal review and second-round quality improvements.
-- Replaced placeholder window wallet access with the pinned Freighter SDK.
-- Added API abort/error handling and input validation.
-- Removed misleading success behavior from unimplemented AMM actions.
-- Added unit, integration-style component, and wallet/API tests.
-- Added lint, typecheck, coverage, CI, deployment, and project documentation.
-- Added MIT licensing and community templates.
-- Added LF line endings and targeted PostCSS/Vitest dependency security updates.
+- Centralized and validated public API URL, Stellar network, and optional contract ID configuration.
+- Added runtime response-shape validation for pool API data and preserved configuration errors.
+- Added Freighter presence, permission, and configured-network states with network checks before signing.
+- Replaced demo balances, editable quote output, slippage controls, and cross-pool sums with explicit unavailable states.
+- Added associated form labels, focus indicators, wallet live status, and explicit empty/partial data states.
+- Enabled stricter TypeScript checks and added a pinned Prettier formatter check to CI.
+- Expanded configuration, API, wallet, and UI tests.
+- Updated architecture, security, API, and internal review documentation.
