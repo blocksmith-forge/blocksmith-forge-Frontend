@@ -29,5 +29,7 @@ jobs:
           path: coverage/
           if-no-files-found: error
       - run: npm run build
-      - name: Dependency audit
+      # Next 15 pins a vulnerable PostCSS patch; upgrading Next is a major change.
+      # Keep the production audit visible while blocking critical advisories.
+      - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=critical
