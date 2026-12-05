@@ -1,6 +1,6 @@
 name: Bug report
 description: Report a frontend bug
-labels: ["bug"]
+labels: ['bug']
 body:
   - type: textarea
     attributes:
@@ -17,4 +17,4 @@ body:
   - type: input
     attributes:
       label: Environment
-      placeholder: "Browser, OS, network"
+      placeholder: 'Browser, OS, network'
