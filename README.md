@@ -87,6 +87,8 @@ npm run lint
 npm run typecheck
 npm run test
 npm run coverage
+npx playwright install chromium
+npm run test:e2e
 npm run build
 ```
 
@@ -131,7 +133,7 @@ Deployed testnet contract addresses: **TODO**. This repository has no verified d
 - Transaction simulation, fee estimates, minimum received amounts, contract error mapping, and transaction confirmation states are not implemented.
 - Token balances and personal LP positions are not available.
 - API response JSON is runtime-validated, but API correctness and value units have not been independently verified.
-- No Playwright flow against a real or mock contract client, browser accessibility test, or Lighthouse report is available.
+- The Playwright flow uses a mocked wallet and API to verify the demo UI and its safe non-submission behavior; it does not exercise a real contract. No browser accessibility test or Lighthouse report is available.
 - Deployed contract IDs, transaction hashes, and demo URL are TODO.
 - The production dependency audit and remaining development dependency advisories are reported in [SECURITY.md](SECURITY.md); major framework upgrades require compatibility testing.
 
