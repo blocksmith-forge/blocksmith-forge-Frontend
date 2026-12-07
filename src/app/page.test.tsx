@@ -178,4 +178,56 @@ describe('Home', () => {
       screen.getByText('Please connect your wallet first'),
     ).toBeInTheDocument();
   });
+
+  it.each(['swap', 'add liquidity', 'remove liquidity'])(
+    'does not claim a %s transaction was submitted',
+    async (action) => {
+      const user = userEvent.setup();
+      render(<Home />);
+
+      await user.click(
+        await screen.findByRole('button', { name: 'Connect Wallet' }),
+      );
+      await screen.findByRole('button', { name: /GABCDE/ });
+
+      if (action === 'swap') {
+        await user.type(
+          screen.getByRole('spinbutton', { name: 'From amount' }),
+          '1',
+        );
+        await user.click(
+          screen.getAllByRole('button', { name: 'Swap' }).at(-1)!,
+        );
+      } else {
+        await user.click(screen.getByRole('button', { name: 'Liquidity' }));
+        if (action === 'add liquidity') {
+          await user.type(
+            screen.getByRole('spinbutton', { name: 'Token A amount' }),
+            '1',
+          );
+          await user.type(
+            screen.getByRole('spinbutton', { name: 'Token B amount' }),
+            '2',
+          );
+          await user.click(
+            screen.getByRole('button', { name: 'Add Liquidity' }),
+          );
+        } else {
+          await user.type(
+            screen.getByRole('spinbutton', { name: 'LP Token Amount' }),
+            '1',
+          );
+          await user.click(
+            screen.getByRole('button', { name: 'Remove Liquidity' }),
+          );
+        }
+      }
+
+      expect(
+        await screen.findByText(
+          'AMM transaction execution is not configured. No transaction was submitted.',
+        ),
+      ).toBeInTheDocument();
+    },
+  );
 });
